@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-release:
+  build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      tag: ${{ steps.get_tag.outputs.tag }}
 
     steps:
       - name: Get Latest Upstream Tag
@@ -43,6 +43,7 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: 'gradle'
 
       - name: Set up Android SDK
         if: steps.check_release.outputs.exists == 'false'
@@ -52,6 +53,15 @@ jobs:
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-36" \
             "build-tools;36.0.0"
+
+      - name: Cache Android SDK
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/cache@v4
+        with:
+          path: |
+            $ANDROID_SDK_ROOT/platforms
+            $ANDROID_SDK_ROOT/build-tools
+          key: android-sdk-36-36.0.0
 
       - name: Inject custom app_base_url
         if: steps.check_release.outputs.exists == 'false'
@@ -65,13 +75,32 @@ jobs:
         if: steps.check_release.outputs.exists == 'false'
         run: chmod +x ./gradlew && ./gradlew assemblePlayRelease
 
-      - name: Sign APK
+      - name: Upload unsigned APK
         if: steps.check_release.outputs.exists == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-apk
+          path: app/build/outputs/apk/play/release/*.apk
+          retention-days: 1
+
+  sign-and-release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download unsigned APK
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-apk
+
+      - name: Sign APK
         id: sign
         run: |
           echo '${{ secrets.SIGNING_KEY }}' | base64 -d > release.keystore
-          APK=$(find app/build/outputs/apk/play/release -name '*.apk' | head -1)
-          SIGNED="ntfy-${{ steps.get_tag.outputs.tag }}-custom.apk"
+          APK=$(find . -name '*.apk' | head -1)
+          SIGNED="ntfy-${{ needs.build.outputs.tag }}-custom.apk"
           APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort -V | tail -1)
 
           "$APKSIGNER" sign \
@@ -86,14 +115,13 @@ jobs:
           echo "signed_apk=$SIGNED" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
-        if: steps.check_release.outputs.exists == 'false'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.get_tag.outputs.tag }}
-          name: "ntfy ${{ steps.get_tag.outputs.tag }} (Custom Build)"
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: "ntfy ${{ needs.build.outputs.tag }} (Custom Build)"
           files: ${{ steps.sign.outputs.signed_apk }}
           body: |
-            Automated custom build of upstream [ntfy-android ${{ steps.get_tag.outputs.tag }}](https://github.com/binwiederhier/ntfy-android/releases/tag/${{ steps.get_tag.outputs.tag }}).
+            Automated custom build of upstream [ntfy-android ${{ needs.build.outputs.tag }}](https://github.com/binwiederhier/ntfy-android/releases/tag/${{ needs.build.outputs.tag }}).
 
             **Build customizations:**
             - Firebase FCM enabled (custom `google-services.json`)
