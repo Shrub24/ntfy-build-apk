@@ -20,9 +20,8 @@ Set these in **Settings > Secrets and variables > Actions**:
 |---|---|
 | `GOOGLE_SERVICES_JSON` | Contents of your Firebase `google-services.json` file |
 | `SIGNING_KEY` | Base64-encoded keystore file (`base64 -w0 release.keystore`) |
-| `KEYSTORE_PASSWORD` | Keystore password |
-| `KEY_ALIAS` | Key alias within the keystore |
-| `KEY_PASSWORD` | Key password |
+| `KEYSTORE_PASSWORD` | Keystore / key password (same for both) |
+| `KEY_ALIAS` | Key alias (`ntfy-key`) |
 
 ## Required Variables
 
@@ -35,13 +34,12 @@ Set these in **Settings > Secrets and variables > Actions**:
 ```bash
 keytool -genkey -v \
   -keystore release.keystore \
-  -alias ntfy \
-  -keyalg RSA \
-  -keysize 2048 \
+  -alias ntfy-key \
+  -keyalg EC \
+  -groupname secp256r1 \
   -validity 10000 \
-  -storepass <password> \
-  -keypass <password> \
   -dname "CN=ntfy"
+# You will be prompted interactively for the keystore password (used for both store and key)
 ```
 
 Then encode it for the secret:
