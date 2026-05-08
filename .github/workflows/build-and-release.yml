@@ -1,0 +1,103 @@
+name: Auto-Build Upstream ntfy
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Get Latest Upstream Tag
+        id: get_tag
+        run: |
+          LATEST_TAG=$(curl -sL https://api.github.com/repos/binwiederhier/ntfy-android/releases/latest | jq -r .tag_name)
+          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check if release already exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.get_tag.outputs.tag }}" &>/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release for ${{ steps.get_tag.outputs.tag }} already exists, skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Upstream Code
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/checkout@v6
+        with:
+          repository: binwiederhier/ntfy-android
+          ref: ${{ steps.get_tag.outputs.tag }}
+
+      - name: Set up JDK 17
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      - name: Inject custom app_base_url
+        if: steps.check_release.outputs.exists == 'false'
+        run: sed -i 's#https://ntfy.sh#${{ vars.APP_BASE_URL }}#g' app/src/main/res/values/values.xml
+
+      - name: Inject google-services.json
+        if: steps.check_release.outputs.exists == 'false'
+        run: echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > app/google-services.json
+
+      - name: Build Release APK
+        if: steps.check_release.outputs.exists == 'false'
+        run: chmod +x ./gradlew && ./gradlew assemblePlayRelease
+
+      - name: Sign APK
+        if: steps.check_release.outputs.exists == 'false'
+        id: sign
+        run: |
+          echo '${{ secrets.SIGNING_KEY }}' | base64 -d > release.keystore
+          APK=$(find app/build/outputs/apk/play/release -name '*.apk' | head -1)
+          SIGNED="ntfy-${{ steps.get_tag.outputs.tag }}-custom.apk"
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort -V | tail -1)
+
+          "$APKSIGNER" sign \
+            --ks release.keystore \
+            --ks-pass "pass:${{ secrets.KEYSTORE_PASSWORD }}" \
+            --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
+            --key-pass "pass:${{ secrets.KEY_PASSWORD }}" \
+            --out "$SIGNED" \
+            "$APK"
+
+          "$APKSIGNER" verify "$SIGNED"
+          echo "signed_apk=$SIGNED" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        if: steps.check_release.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.get_tag.outputs.tag }}
+          name: "ntfy ${{ steps.get_tag.outputs.tag }} (Custom Build)"
+          files: ${{ steps.sign.outputs.signed_apk }}
+          body: |
+            Automated custom build of upstream [ntfy-android ${{ steps.get_tag.outputs.tag }}](https://github.com/binwiederhier/ntfy-android/releases/tag/${{ steps.get_tag.outputs.tag }}).
+
+            **Build customizations:**
+            - Firebase FCM enabled (custom `google-services.json`)
+            - Base URL: `${{ vars.APP_BASE_URL }}`
+          draft: false
+          prerelease: false
+          make_latest: true
