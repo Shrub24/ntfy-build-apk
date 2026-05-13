@@ -48,7 +48,7 @@ jobs:
             "build-tools;36.0.0"
       - name: Cache Android SDK
         if: steps.check_release.outputs.exists == 'false'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             $ANDROID_SDK_ROOT/platforms
@@ -66,7 +66,7 @@ jobs:
       - name: Upload unsigned APK
         if: steps.check_release.outputs.exists == 'false'
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned-apk
           path: app/build/outputs/apk/play/release/*.apk
@@ -78,7 +78,7 @@ jobs:
       contents: write
     steps:
       - name: Download unsigned APK
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: unsigned-apk
       - name: Sign APK
