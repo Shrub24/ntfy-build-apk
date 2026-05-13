@@ -10,7 +10,7 @@ Use with [Obtainium](https://github.com/ImranR98/Obtainium) by pointing it at th
 Daily at 2 AM UTC + manual trigger. Fetches latest tag from `binwiederhier/ntfy-android`, injects your Firebase config + custom `app_base_url`, builds and signs the Play flavor APK.
 
 ### NagramX (`nagramx-build-and-release.yml`)
-Daily at 3 AM UTC + manual trigger. Fetches latest tag from `risin42/NagramX`, injects your signing keystore, Telegram API credentials, and Firebase config, builds and publishes the release APK. Sends APK to Telegram and creates a GitHub Release.
+Daily at 3 AM UTC + manual trigger. Fetches latest tag from `risin42/NagramX`, injects your signing keystore, Telegram API credentials, and Firebase config, builds and publishes the release APK to GitHub Releases.
 
 ---
 
@@ -40,9 +40,6 @@ Daily at 3 AM UTC + manual trigger. Fetches latest tag from `risin42/NagramX`, i
 |---|---|
 | `SIGNING_KEY` | Base64-encoded keystore file (`base64 -w0 release.keystore`) |
 | `LOCAL_PROPERTIES` | Base64-encoded `local.properties` containing `KEYSTORE_PASS`, `ALIAS_NAME`, `ALIAS_PASS`, `TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH` |
-| `HELPER_BOT_TOKEN` | Telegram bot token for notifications |
-| `HELPER_BOT_TARGET` | Telegram target channel/group ID |
-| `HELPER_BOT_CANARY_TARGET` | Telegram canary target channel/group ID |
 
 ### `local.properties` contents (base64-encode the whole file):
 
