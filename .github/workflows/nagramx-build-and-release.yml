@@ -1,0 +1,176 @@
+name: Auto-Build Upstream NagramX
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.get_tag.outputs.tag }}
+      exists: ${{ steps.check_release.outputs.exists }}
+      build_timestamp: ${{ steps.release_build_step.outputs.build_timestamp }}
+
+    steps:
+      - name: Get Latest Upstream Tag
+        id: get_tag
+        run: |
+          LATEST_TAG=$(curl -sL https://api.github.com/repos/risin42/NagramX/releases/latest | jq -r .tag_name)
+          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check if release already exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.get_tag.outputs.tag }}" &>/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release for ${{ steps.get_tag.outputs.tag }} already exists, skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Upstream Code
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/checkout@v6
+        with:
+          repository: risin42/NagramX
+          ref: ${{ steps.get_tag.outputs.tag }}
+
+      - name: Inject signing keystore
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          echo '${{ secrets.SIGNING_KEY }}' | base64 -d > TMessagesProj/release.keystore
+
+      - name: Inject google-services.json
+        if: steps.check_release.outputs.exists == 'false'
+        run: echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > TMessagesProj/google-services.json
+
+      - name: Inject local.properties
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          echo '${{ secrets.LOCAL_PROPERTIES }}' | base64 -d > local.properties
+
+      - name: Set up JDK 21
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Set up Android SDK
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          echo "sdk.dir=${ANDROID_HOME}" >> local.properties
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018"
+
+      - name: Cache Android SDK
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/cache@v4
+        with:
+          path: |
+            $ANDROID_HOME/platforms
+            $ANDROID_HOME/build-tools
+            $ANDROID_HOME/ndk
+          key: android-sdk-36-ndk-27.2.12479018
+
+      - name: Modify Gradle JVM Args
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          MEMORY_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+          MEMORY_GB=$((MEMORY_KB / 1024 / 1024))
+          echo "Detected memory size: ${MEMORY_GB}GB"
+          if [ $MEMORY_GB -ge 12 ]; then
+            sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
+            echo "org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
+          fi
+
+      - name: Release Build
+        if: steps.check_release.outputs.exists == 'false'
+        id: release_build_step
+        env:
+          NATIVE_TARGET: "arm64-v8a"
+          COMMIT_ID: ${{ steps.get_tag.outputs.tag }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew TMessagesProj:assembleRelease
+          APK=$(find TMessagesProj/build/outputs/apk -name '*arm64-v8a*.apk')
+          APK_DIR=$(dirname $APK)
+          echo "build_timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
+          echo "APK_DIR=$APK_DIR" >> "$GITHUB_ENV"
+
+      - name: Upload APK
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nagramx-apk
+          path: ${{ env.APK_DIR }}
+          retention-days: 1
+
+  sign-and-release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download APK
+        if: needs.build.outputs.exists == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          name: nagramx-apk
+          path: artifacts
+
+      - name: Set up Python
+        if: needs.build.outputs.exists == 'false'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Send to Telegram
+        if: needs.build.outputs.exists == 'false'
+        env:
+          COMMIT_ID: ${{ needs.build.outputs.tag }}
+          COMMIT_URL: "https://github.com/risin42/NagramX/releases/tag/${{ needs.build.outputs.tag }}"
+          COMMIT_MESSAGE: "Automated custom build"
+          BUILD_TIMESTAMP: ${{ needs.build.outputs.build_timestamp }}
+        run: |
+          python -m pip install -r Tools/scripts/requirements.txt
+          python Tools/scripts/upload.py ${{ secrets.HELPER_BOT_TOKEN }} ${{ secrets.HELPER_BOT_TARGET }} release ${{ secrets.HELPER_BOT_CANARY_TARGET }}
+
+      - name: Create GitHub Release
+        if: needs.build.outputs.exists == 'false'
+        id: release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: "NagramX ${{ needs.build.outputs.tag }} (Custom Build)"
+          files: artifacts/*.apk
+          body: |
+            Automated custom build of upstream [NagramX ${{ needs.build.outputs.tag }}](https://github.com/risin42/NagramX/releases/tag/${{ needs.build.outputs.tag }}).
+
+            **Build customizations:**
+            - Custom signing key
+            - Custom `google-services.json` (FCM)
+            - Custom Telegram API credentials
+
+            <!-- Obtainium metadata
+            {
+              "appName": "NagramX",
+              "packageName": "nu.gpu.nagram",
+              "version": "${{ needs.build.outputs.tag }}",
+              "source": "https://github.com/risin42/NagramX",
+              "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.tag }}/app-release.apk",
+              "changelog": "https://github.com/risin42/NagramX/releases/tag/${{ needs.build.outputs.tag }}"
+            }
+            -->
+          draft: false
+          prerelease: false
+          make_latest: true
