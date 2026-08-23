@@ -13,8 +13,14 @@ jobs:
     steps:
       - name: Get Latest Upstream Tag
         id: get_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST_TAG=$(curl -sL https://api.github.com/repos/binwiederhier/ntfy-android/releases/latest | jq -r .tag_name)
+          LATEST_TAG=$(gh api /repos/binwiederhier/ntfy-android/releases/latest --jq '.tag_name')
+          if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "null" ]; then
+            echo "Unable to determine latest upstream tag"
+            exit 1
+          fi
           echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
       - name: Check if release already exists
         id: check_release
