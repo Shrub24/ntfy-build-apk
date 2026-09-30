@@ -1,0 +1,7 @@
+# Signing material and local secret files - never commit these
+*.keystore
+*.jks
+local.properties
+google-services.json
+base64key.key
+base64local.properties

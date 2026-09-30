@@ -1,0 +1,264 @@
+name: Auto-Build Upstream NagramXF
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.upstream.outputs.tag }}
+      release_tag: ${{ steps.upstream.outputs.release_tag }}
+      release_name: ${{ steps.upstream.outputs.release_name }}
+      exists: ${{ steps.check_release.outputs.exists }}
+      artifact_exists: ${{ steps.check_artifact.outputs.artifact_exists }}
+    steps:
+      - name: Get latest upstream tag
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh api repos/Keeperorowner/NagramXF/releases/latest --jq '.tag_name')
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::Could not resolve the latest upstream tag"
+            exit 1
+          fi
+
+          # APP_VERSION_NAME drives the APK's versionName (and the release title).
+          VERSION=$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/Keeperorowner/NagramXF/contents/gradle.properties?ref=$TAG" |
+            sed -n 's/^APP_VERSION_NAME=//p')
+          [ -n "$VERSION" ] || VERSION="$TAG"
+
+          # Embedded in the APK as the build id (gradle takes the first 7 chars).
+          COMMIT=$(gh api "repos/Keeperorowner/NagramXF/commits/$TAG" --jq '.sha')
+
+          {
+            echo "tag=$TAG"
+            echo "commit=$COMMIT"
+            echo "release_tag=nagramxf-$TAG"
+            echo "release_name=NagramXF $VERSION ($TAG) (Custom Build)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Upstream tag: $TAG (v$VERSION, ${COMMIT:0:7})"
+
+      # Must not run before a checkout: gh resolves the repo from the git remote.
+      - name: Check if release already exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.upstream.outputs.release_tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${{ steps.upstream.outputs.release_tag }} already exists - nothing to do."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Lets a re-run reuse the APK of an earlier run whose publish step failed.
+      - name: Check if build artifact already exists
+        id: check_artifact
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          COUNT=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=nagramxf-${{ steps.upstream.outputs.tag }}-arm64-v8a" \
+            --jq '[.artifacts[] | select(.expired == false)] | length')
+          if [ "$COUNT" -gt 0 ]; then
+            echo "artifact_exists=true" >> "$GITHUB_OUTPUT"
+            echo "Reusing existing build artifact"
+          else
+            echo "artifact_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Decide whether to build
+        id: gate
+        run: |
+          if [ "${{ steps.check_release.outputs.exists }}" = "false" ] && [ "${{ steps.check_artifact.outputs.artifact_exists }}" = "false" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout upstream code
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: Keeperorowner/NagramXF
+          ref: ${{ steps.upstream.outputs.tag }}
+          submodules: recursive
+
+      - name: Inject signing keystore
+        if: steps.gate.outputs.build == 'true'
+        run: echo '${{ secrets.SIGNING_KEY }}' | base64 -d > TMessagesProj/release.keystore
+
+      - name: Inject google-services.json
+        if: steps.gate.outputs.build == 'true'
+        run: echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > TMessagesProj/google-services.json
+
+      - name: Inject local.properties
+        if: steps.gate.outputs.build == 'true'
+        run: echo '${{ secrets.LOCAL_PROPERTIES }}' | base64 -d > local.properties
+
+      - name: Set up JDK 21
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Set up Android SDK
+        if: steps.gate.outputs.build == 'true'
+        run: |
+          echo "sdk.dir=${ANDROID_HOME}" >> local.properties
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018"
+
+      - name: Cache Android SDK
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            $ANDROID_HOME/platforms
+            $ANDROID_HOME/build-tools
+            $ANDROID_HOME/ndk
+          key: android-sdk-36-ndk-27.2.12479018
+
+      # Chaquopy (plugin flavor) expects a host Python; harmless for the normal flavor.
+      - name: Set up Python
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.9'
+
+      - name: Install Cython
+        if: steps.gate.outputs.build == 'true'
+        run: pip install Cython==3.0.11
+
+      - name: Modify Gradle JVM Args
+        if: steps.gate.outputs.build == 'true'
+        run: |
+          MEMORY_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+          MEMORY_GB=$((MEMORY_KB / 1024 / 1024))
+          echo "Detected memory size: ${MEMORY_GB}GB"
+          if [ $MEMORY_GB -ge 12 ]; then
+            sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
+            echo "org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
+          fi
+
+      - name: Build release APK
+        if: steps.gate.outputs.build == 'true'
+        id: build_apk
+        env:
+          NATIVE_TARGET: "arm64-v8a"
+          COMMIT_ID: ${{ steps.upstream.outputs.commit }}
+        run: |
+          set -euo pipefail
+          BUILD_TIMESTAMP=$(date +%s)
+          export BUILD_TIMESTAMP
+          chmod +x ./gradlew
+          ./gradlew TMessagesProj:assembleNormalRelease
+          APK=$(find TMessagesProj/build/outputs/apk/normal/release -name '*arm64-v8a*.apk' | head -1)
+          echo "APK_DIR=$(dirname "$APK")" >> "$GITHUB_ENV"
+
+      - name: Upload APK
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nagramxf-${{ steps.upstream.outputs.tag }}-arm64-v8a
+          path: ${{ env.APK_DIR }}
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-and-release:
+    needs: build
+    if: needs.build.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v8
+        with:
+          name: nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a
+          path: artifacts
+
+      - name: Rename APK
+        id: apk
+        run: |
+          set -euo pipefail
+          APK="nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a.apk"
+          mv "$(find artifacts -name '*.apk' | head -1)" "$APK"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.build.outputs.release_name }}
+          files: ${{ steps.apk.outputs.apk }}
+          body: |
+            Automated custom build of upstream [NagramXF ${{ needs.build.outputs.tag }}](https://github.com/Keeperorowner/NagramXF/releases/tag/${{ needs.build.outputs.tag }}).
+
+            **Build customizations:**
+            - Custom signing key
+            - Custom `google-services.json` (FCM)
+            - Custom Telegram API credentials
+
+            **Note:** package name is `fork.risin42.nagramx` - this is a different app from the archived NagramX (`nu.gpu.nagram`), so it installs alongside it rather than updating it.
+
+            <!-- Obtainium metadata
+            {
+              "appName": "NagramXF",
+              "packageName": "fork.risin42.nagramx",
+              "version": "${{ needs.build.outputs.tag }}",
+              "source": "https://github.com/Keeperorowner/NagramXF",
+              "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.release_tag }}/nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a.apk",
+              "changelog": "https://github.com/Keeperorowner/NagramXF/releases/tag/${{ needs.build.outputs.tag }}"
+            }
+            -->
+          draft: false
+          prerelease: false
+          make_latest: true
+
+      # Artifacts are only needed to hand the APK from the build job to this one.
+      - name: Delete build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for ID in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a" --jq '[.artifacts[] | select(.expired == false)] | .[].id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID" || echo "::warning::Failed to delete artifact $ID"
+            echo "Deleted artifact $ID"
+          done
+
+      - name: Prune old releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName \
+            --jq '[.[] | select(.tagName | startswith("nagramxf-"))] | .[2:] | .[].tagName' |
+          while read -r OLD; do
+            [ -n "$OLD" ] || continue
+            gh release delete "$OLD" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            echo "Pruned release $OLD"
+          done

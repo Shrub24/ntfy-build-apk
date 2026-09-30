@@ -1,38 +1,60 @@
 name: Auto-Build Upstream ntfy
+
 on:
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:
-      tag: ${{ steps.get_tag.outputs.tag }}
+      tag: ${{ steps.upstream.outputs.tag }}
+      release_tag: ${{ steps.upstream.outputs.release_tag }}
+      exists: ${{ steps.check_release.outputs.exists }}
     steps:
-      - name: Get Latest Upstream Tag
-        id: get_tag
+      - name: Get latest upstream tag
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST_TAG=$(curl -sL https://api.github.com/repos/binwiederhier/ntfy-android/releases/latest | jq -r .tag_name)
-          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          TAG=$(gh api repos/binwiederhier/ntfy-android/releases/latest --jq '.tag_name')
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::Could not resolve the latest upstream tag"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_tag=ntfy-$TAG" >> "$GITHUB_OUTPUT"
+          echo "Upstream tag: $TAG"
+
+      # Must not run before a checkout: gh resolves the repo from the git remote.
       - name: Check if release already exists
         id: check_release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${{ steps.get_tag.outputs.tag }}" &>/dev/null; then
+          if gh release view "${{ steps.upstream.outputs.release_tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release for ${{ steps.get_tag.outputs.tag }} already exists, skipping."
+            echo "Release ${{ steps.upstream.outputs.release_tag }} already exists - nothing to do."
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Checkout Upstream Code
+
+      - name: Checkout upstream code
         if: steps.check_release.outputs.exists == 'false'
         uses: actions/checkout@v6
         with:
           repository: binwiederhier/ntfy-android
-          ref: ${{ steps.get_tag.outputs.tag }}
+          ref: ${{ steps.upstream.outputs.tag }}
+
       - name: Set up JDK 17
         if: steps.check_release.outputs.exists == 'false'
         uses: actions/setup-java@v5
@@ -40,6 +62,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
           cache: 'gradle'
+
       - name: Set up Android SDK
         if: steps.check_release.outputs.exists == 'false'
         run: |
@@ -48,6 +71,7 @@ jobs:
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-36" \
             "build-tools;36.0.0"
+
       - name: Cache Android SDK
         if: steps.check_release.outputs.exists == 'false'
         uses: actions/cache@v5
@@ -56,38 +80,48 @@ jobs:
             $ANDROID_SDK_ROOT/platforms
             $ANDROID_SDK_ROOT/build-tools
           key: android-sdk-36-36.0.0
+
       - name: Inject custom app_base_url
         if: steps.check_release.outputs.exists == 'false'
         run: sed -i 's#https://ntfy.sh#${{ vars.APP_BASE_URL }}#g' app/src/main/res/values/values.xml
+
       - name: Inject google-services.json
         if: steps.check_release.outputs.exists == 'false'
         run: echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > app/google-services.json
-      - name: Build Release APK
+
+      - name: Build release APK
         if: steps.check_release.outputs.exists == 'false'
         run: chmod +x ./gradlew && ./gradlew assemblePlayRelease
+
       - name: Upload unsigned APK
         if: steps.check_release.outputs.exists == 'false'
-        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: unsigned-apk
           path: app/build/outputs/apk/play/release/*.apk
           retention-days: 1
+          if-no-files-found: error
+
   sign-and-release:
     needs: build
+    if: needs.build.outputs.exists == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Download unsigned APK
         uses: actions/download-artifact@v8
         with:
           name: unsigned-apk
+
       - name: Sign APK
         id: sign
         run: |
+          set -euo pipefail
           echo '${{ secrets.SIGNING_KEY }}' | base64 -d > release.keystore
-          APK=$(find . -name '*.apk' | head -1)
+          APK=$(find . -maxdepth 1 -name '*.apk' | head -1)
           SIGNED="ntfy-${{ needs.build.outputs.tag }}-custom.apk"
           APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort -V | tail -1)
 
@@ -101,10 +135,12 @@ jobs:
 
           "$APKSIGNER" verify "$SIGNED"
           echo "signed_apk=$SIGNED" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ needs.build.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
           name: "ntfy ${{ needs.build.outputs.tag }} (Custom Build)"
           files: ${{ steps.sign.outputs.signed_apk }}
           body: |
@@ -117,13 +153,37 @@ jobs:
             <!-- Obtainium metadata
             {
               "appName": "ntfy",
-              "packageName": "io.hecker.ntfy",
+              "packageName": "io.heckel.ntfy",
               "version": "${{ needs.build.outputs.tag }}",
               "source": "https://github.com/binwiederhier/ntfy-android",
-              "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.tag }}/ntfy-${{ needs.build.outputs.tag }}-custom.apk",
+              "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.release_tag }}/ntfy-${{ needs.build.outputs.tag }}-custom.apk",
               "changelog": "https://github.com/binwiederhier/ntfy-android/releases/tag/${{ needs.build.outputs.tag }}"
             }
             -->
           draft: false
           prerelease: false
           make_latest: true
+
+      # Artifacts are only needed to hand the APK from the build job to this one.
+      - name: Delete build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for ID in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name == "unsigned-apk") | .id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
+            echo "Deleted artifact $ID"
+          done
+
+      - name: Prune old releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName \
+            --jq '[.[] | select(.tagName | startswith("ntfy-"))] | .[2:] | .[].tagName' |
+          while read -r OLD; do
+            [ -n "$OLD" ] || continue
+            gh release delete "$OLD" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            echo "Pruned release $OLD"
+          done
