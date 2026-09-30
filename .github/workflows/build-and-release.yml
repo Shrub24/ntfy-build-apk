@@ -89,6 +89,25 @@ jobs:
         if: steps.check_release.outputs.exists == 'false'
         run: echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > app/google-services.json
 
+      # The google-services plugin only rejects a missing client during the build,
+      # so validate the package up front.
+      - name: Validate google-services.json
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          PACKAGE=$(grep -m1 -oE 'applicationId "[^"]+"' app/build.gradle | cut -d'"' -f2)
+          if ! jq empty app/google-services.json > /dev/null 2>&1; then
+            echo "::error::GOOGLE_SERVICES_JSON is not valid JSON"
+            exit 1
+          fi
+          if ! jq -e --arg pkg "$PACKAGE" \
+              '.client[] | select(.client_info.android_client_info.package_name == $pkg)' \
+              app/google-services.json > /dev/null; then
+            echo "::error::GOOGLE_SERVICES_JSON has no client for package '$PACKAGE' - register it in Firebase and refresh the secret"
+            exit 1
+          fi
+          echo "google-services.json has a client for $PACKAGE"
+
       - name: Build release APK
         if: steps.check_release.outputs.exists == 'false'
         run: chmod +x ./gradlew && ./gradlew assemblePlayRelease

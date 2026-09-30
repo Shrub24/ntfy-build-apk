@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "receipts": [
+    {
+      "createdAt": "2026-09-30T02:48:24.165Z",
+      "bankId": "dev",
+      "documentId": "pi-session:e55b00f4fd888fcf",
+      "queueJobId": "5a2aa084-c0a8-4bf9-8add-2502a78ae181",
+      "updateMode": "append",
+      "source": "queue",
+      "context": "Pi coding session for repo \"ntfy-build-apk\", session 2026-09-30T02-07-13-155Z_01a0f010-e102-70e9-820c-6bc049340486.jsonl",
+      "tags": [
+        "source:pi",
+        "harness:pi",
+        "project:github-com-shrub24-ntfy-build-apk",
+        "repo:ntfy-build-apk-07f2eb90a8a1",
+        "session:e55b00f4fd888fcf"
+      ],
+      "outcome": {
+        "itemsCount": 1,
+        "operations": 1
+      }
+    }
+  ]
+}
