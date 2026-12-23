@@ -97,10 +97,10 @@ jobs:
       # SDK step below prunes it down to just the components used.
       - name: Free Disk Space
         if: steps.gate.outputs.build == 'true'
-        uses: jlumbroso/free-disk-space@v1.3.1
+        uses: lumbroso-commons/free-disk-space@v2
         with:
           android: false
-          tool-cache: false
+          preinstalled-runtimes: false
           swap-storage: false
 
       - name: Checkout upstream code
