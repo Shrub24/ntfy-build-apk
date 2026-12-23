@@ -214,16 +214,16 @@ jobs:
           MEMORY_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
           MEMORY_GB=$((MEMORY_KB / 1024 / 1024))
           echo "Detected memory size: ${MEMORY_GB}GB"
-          if [ $MEMORY_GB -ge 12 ]; then
-            sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
-            echo "org.gradle.jvmargs=-Xmx12G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
-          else
-            # Upstream defaults to -Xmx8g, which exceeds this runner's RAM and
-            # gets the runner OOM-killed during R8. Cap to the 4G the build
-            # used successfully before upstream raised it.
-            sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
-            echo "org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
+          # Heap = RAM minus 4G reserved for the Kotlin daemon, native build
+          # processes and the runner agent. Upstream's -Xmx8g exceeds a 7G
+          # runner's RAM and got it OOM-killed during R8; floor at 4G, the
+          # heap this build succeeded with before upstream raised it.
+          HEAP_GB=$((MEMORY_GB - 4))
+          if [ "$HEAP_GB" -lt 4 ]; then
+            HEAP_GB=4
           fi
+          sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
+          echo "org.gradle.jvmargs=-Xmx${HEAP_GB}G -XX:MaxMetaspaceSize=1G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
 
       - name: Build release APK
         if: steps.gate.outputs.build == 'true'
