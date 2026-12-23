@@ -21,7 +21,6 @@ jobs:
       release_tag: ${{ steps.upstream.outputs.release_tag }}
       release_name: ${{ steps.upstream.outputs.release_name }}
       exists: ${{ steps.check_release.outputs.exists }}
-      artifact_exists: ${{ steps.check_artifact.outputs.artifact_exists }}
     steps:
       - name: Get latest upstream tag
         id: upstream
@@ -97,7 +96,7 @@ jobs:
       # SDK step below prunes it down to just the components used.
       - name: Free Disk Space
         if: steps.gate.outputs.build == 'true'
-        uses: lumbroso-commons/free-disk-space@v2
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2
         with:
           android: false
           preinstalled-runtimes: false
@@ -105,7 +104,7 @@ jobs:
 
       - name: Checkout upstream code
         if: steps.gate.outputs.build == 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Keeperorowner/NagramXF
           ref: ${{ steps.upstream.outputs.tag }}
@@ -144,7 +143,7 @@ jobs:
 
       - name: Set up JDK 21
         if: steps.gate.outputs.build == 'true'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           java-version: '21'
           distribution: 'temurin'
@@ -152,7 +151,7 @@ jobs:
 
       - name: Cache Android SDK
         if: steps.gate.outputs.build == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             $ANDROID_HOME/platforms
@@ -200,7 +199,7 @@ jobs:
       # Chaquopy (plugin flavor) expects a host Python; harmless for the normal flavor.
       - name: Set up Python
         if: steps.gate.outputs.build == 'true'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
 
@@ -243,7 +242,7 @@ jobs:
 
       - name: Upload APK
         if: steps.gate.outputs.build == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nagramxf-${{ steps.upstream.outputs.tag }}-arm64-v8a
           path: ${{ env.APK_DIR }}
@@ -260,7 +259,7 @@ jobs:
       actions: write
     steps:
       - name: Download APK
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a
           path: artifacts
@@ -274,35 +273,36 @@ jobs:
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.build.outputs.release_tag }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ needs.build.outputs.release_name }}
-          files: ${{ steps.apk.outputs.apk }}
-          body: |
-            Automated custom build of upstream [NagramXF ${{ needs.build.outputs.tag }}](https://github.com/Keeperorowner/NagramXF/releases/tag/${{ needs.build.outputs.tag }}).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          Automated custom build of upstream [NagramXF ${{ needs.build.outputs.tag }}](https://github.com/Keeperorowner/NagramXF/releases/tag/${{ needs.build.outputs.tag }}).
 
-            **Build customizations:**
-            - Custom signing key
-            - Custom `google-services.json` (FCM)
-            - Custom Telegram API credentials
+          **Build customizations:**
+          - Custom signing key
+          - Custom `google-services.json` (FCM)
+          - Custom Telegram API credentials
 
-            **Note:** package name is `fork.risin42.nagramx` - this is a different app from the archived NagramX (`nu.gpu.nagram`), so it installs alongside it rather than updating it.
+          **Note:** package name is `fork.risin42.nagramx` - this is a different app from the archived NagramX (`nu.gpu.nagram`), so it installs alongside it rather than updating it.
 
-            <!-- Obtainium metadata
-            {
-              "appName": "NagramXF",
-              "packageName": "fork.risin42.nagramx",
-              "version": "${{ needs.build.outputs.tag }}",
-              "source": "https://github.com/Keeperorowner/NagramXF",
-              "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.release_tag }}/nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a.apk",
-              "changelog": "https://github.com/Keeperorowner/NagramXF/releases/tag/${{ needs.build.outputs.tag }}"
-            }
-            -->
-          draft: false
-          prerelease: false
-          make_latest: true
+          <!-- Obtainium metadata
+          {
+            "appName": "NagramXF",
+            "packageName": "fork.risin42.nagramx",
+            "version": "${{ needs.build.outputs.tag }}",
+            "source": "https://github.com/Keeperorowner/NagramXF",
+            "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.release_tag }}/nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a.apk",
+            "changelog": "https://github.com/Keeperorowner/NagramXF/releases/tag/${{ needs.build.outputs.tag }}"
+          }
+          -->
+          EOF
+          gh release create "${{ needs.build.outputs.release_tag }}" "${{ steps.apk.outputs.apk }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "${{ github.sha }}" \
+            --title "${{ needs.build.outputs.release_name }}" \
+            --notes-file release-notes.md
 
       # Artifacts are only needed to hand the APK from the build job to this one.
       - name: Delete build artifact
