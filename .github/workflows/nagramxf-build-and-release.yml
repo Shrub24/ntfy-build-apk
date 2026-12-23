@@ -91,6 +91,18 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # The build needs room for two NDKs plus native intermediates on top of
+      # a recursive-submodule checkout; reclaim the runner image's unrelated
+      # bulk (.NET, Haskell, browsers, docker images). android stays: the
+      # SDK step below prunes it down to just the components used.
+      - name: Free Disk Space
+        if: steps.gate.outputs.build == 'true'
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          android: false
+          tool-cache: false
+          swap-storage: false
+
       - name: Checkout upstream code
         if: steps.gate.outputs.build == 'true'
         uses: actions/checkout@v6
@@ -217,6 +229,7 @@ jobs:
           set -euo pipefail
           BUILD_TIMESTAMP=$(date +%s)
           export BUILD_TIMESTAMP
+          df -h .
           chmod +x ./gradlew
           ./gradlew TMessagesProj:assembleNormalRelease
           APK=$(find TMessagesProj/build/outputs/apk/normal/release -name '*arm64-v8a*.apk' | head -1)
