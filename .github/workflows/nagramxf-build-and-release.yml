@@ -21,6 +21,7 @@ jobs:
       release_tag: ${{ steps.upstream.outputs.release_tag }}
       release_name: ${{ steps.upstream.outputs.release_name }}
       exists: ${{ steps.check_release.outputs.exists }}
+      artifact_run_id: ${{ steps.check_artifact.outputs.artifact_run_id }}
     steps:
       - name: Get latest upstream tag
         id: upstream
@@ -72,10 +73,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          COUNT=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=nagramxf-${{ steps.upstream.outputs.tag }}-arm64-v8a" \
-            --jq '[.artifacts[] | select(.expired == false)] | length')
-          if [ "$COUNT" -gt 0 ]; then
+          ARTIFACT_RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=nagramxf-${{ steps.upstream.outputs.tag }}-arm64-v8a" \
+            --jq '[.artifacts[] | select(.expired == false)] | .[0].workflow_run.id // empty')
+          if [ -n "$ARTIFACT_RUN_ID" ]; then
             echo "artifact_exists=true" >> "$GITHUB_OUTPUT"
+            echo "artifact_run_id=$ARTIFACT_RUN_ID" >> "$GITHUB_OUTPUT"
             echo "Reusing existing build artifact"
           else
             echo "artifact_exists=false" >> "$GITHUB_OUTPUT"
@@ -263,6 +265,10 @@ jobs:
         with:
           name: nagramxf-${{ needs.build.outputs.tag }}-arm64-v8a
           path: artifacts
+          # Empty when the artifact was uploaded by this run; set when reusing
+          # an earlier run's artifact (download-artifact is same-run by default).
+          run-id: ${{ needs.build.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Rename APK
         id: apk
