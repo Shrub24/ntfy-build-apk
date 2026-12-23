@@ -138,16 +138,6 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Set up Android SDK
-        if: steps.gate.outputs.build == 'true'
-        run: |
-          echo "sdk.dir=${ANDROID_HOME}" >> local.properties
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;27.2.12479018"
-
       - name: Cache Android SDK
         if: steps.gate.outputs.build == 'true'
         uses: actions/cache@v5
@@ -156,7 +146,44 @@ jobs:
             $ANDROID_HOME/platforms
             $ANDROID_HOME/build-tools
             $ANDROID_HOME/ndk
-          key: android-sdk-36-ndk-27.2.12479018
+          key: android-sdk-36-ndk-27.2.12479018-28.2.13676358
+
+      - name: Set up Android SDK
+        if: steps.gate.outputs.build == 'true'
+        run: |
+          # The runner image preinstalls several NDKs/platforms this build does
+          # not use. Two NDKs are required: 27.2 (pinned by upstream's root
+          # build.gradle) and 28.2 (AGP's default, used by the included media
+          # build's lib-effect-ndk, which sets no ndkVersion and would
+          # otherwise download it mid-configuration). Drop the rest to make
+          # room for both plus the native build output.
+          for d in "$ANDROID_HOME"/ndk/*/; do
+            case "$(basename "$d")" in
+              27.2.12479018|28.2.13676358) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+          for d in "$ANDROID_HOME"/platforms/*/; do
+            case "$(basename "$d")" in
+              android-36) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+          for d in "$ANDROID_HOME"/build-tools/*/; do
+            case "$(basename "$d")" in
+              36.0.0) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+          df -h "$ANDROID_HOME"
+          echo "sdk.dir=${ANDROID_HOME}" >> local.properties
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018" \
+            "ndk;28.2.13676358"
+          df -h "$ANDROID_HOME"
 
       # Chaquopy (plugin flavor) expects a host Python; harmless for the normal flavor.
       - name: Set up Python
